@@ -5,7 +5,7 @@ Tabelas: dsac_net_fone, dsac_claro_fone e dsac_sumexec
 Versão PySpark da query SQL. Gera a saída no layout do arquivo da Anatel:
 DSC_SERVICO_ANATEL;DSC_PRODUTO_ANATEL;QTD_SERVICO;DSC_UNIDADE_DE_MEDIDA;DAT_MOVIMENTO;ANO_MOVIMENTO
 
-Grava o resultado no Athena, camada cureted: arquivos Parquet no S3 + tabela
+Grava o resultado no Athena, camada curated (curated_db): arquivos Parquet no S3 + tabela
 no Glue Data Catalog (o catálogo que o Athena consulta), particionada por
 ano_movimento. Reprocessar um ano substitui só aquele ano.
 
@@ -26,9 +26,12 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 # Destino no Athena (Glue Data Catalog). Ajuste para o seu ambiente:
-DATABASE_DESTINO = "cureted"           # database da camada cureted no Athena
+DATABASE_DESTINO = "curated_db"        # owner da tabela final no Athena: curated_db.<tabela>
 TABELA_DESTINO = "dsac_telefonia_fixa"  # Athena só aceita minúsculas, números e _
-S3_DESTINO = "s3://SEU-BUCKET/cureted/dsac/dsac_telefonia_fixa/"  # TODO: bucket da camada cureted
+# Caminho S3 da tabela final. None = usa a Location do database curated_db no
+# Glue + /dsac_telefonia_fixa/. Se o curated_db não tiver Location, informe aqui
+# (ex.: "s3://bucket-curated/dsac/dsac_telefonia_fixa/") ou em --S3_DESTINO.
+S3_DESTINO = None
 
 # Database (Glue/Athena) onde estão as tabelas de origem. No Athena o editor já
 # tem um database selecionado; no Spark/Glue Job o padrão é "default", por isso
@@ -194,9 +197,24 @@ def cria_tabela_athena(spark: SparkSession, database: str, tabela: str, s3_path:
     """)
 
 
-def salva_athena(spark: SparkSession, df: DataFrame, database: str, tabela: str, s3_path: str) -> None:
+def s3_padrao(spark: SparkSession, database: str, tabela: str) -> str:
+    """Monta o caminho S3 a partir da Location do database no Glue."""
+    info = {r[0].lower(): r[1] for r in spark.sql(f"DESCRIBE DATABASE EXTENDED {database}").collect()}
+    location = (info.get("location") or "").strip()
+    if not location.startswith("s3"):
+        raise ValueError(
+            f"O database '{database}' não tem Location no S3 ('{location}'). "
+            "Informe S3_DESTINO no código ou o parâmetro --S3_DESTINO."
+        )
+    return location.rstrip("/") + f"/{tabela}/"
+
+
+def salva_athena(spark: SparkSession, df: DataFrame, database: str, tabela: str, s3_path: str = None) -> None:
     """Grava no S3 e registra a partição do ano no Glue; sobrescreve só esse ano."""
-    cria_tabela_athena(spark, database, tabela, s3_path)
+    if not spark.catalog.tableExists(f"{database}.{tabela}"):
+        s3_path = s3_path or s3_padrao(spark, database, tabela)
+        print(f"Criando {database}.{tabela} em {s3_path}")
+        cria_tabela_athena(spark, database, tabela, s3_path)
     spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
     spark.conf.set("hive.exec.dynamic.partition", "true")
     spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
