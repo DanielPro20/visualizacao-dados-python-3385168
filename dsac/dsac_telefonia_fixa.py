@@ -14,7 +14,7 @@ Requisito: o Spark precisa usar o Glue Data Catalog como metastore
 "Use for Spark table metadata" / AWSGlueDataCatalogHiveClientFactory).
 
 Uso:
-    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [S3_PATH] [CAMINHO_CSV]
+    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [S3_PATH] [CAMINHO_CSV] [DATABASE_ORIGEM]
     ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026
     ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 s3://meu-bucket/cureted/dsac/dsac_telefonia_fixa/
 """
@@ -27,6 +27,12 @@ from pyspark.sql import functions as F
 DATABASE_DESTINO = "cureted"           # database da camada cureted no Athena
 TABELA_DESTINO = "dsac_telefonia_fixa"  # Athena só aceita minúsculas, números e _
 S3_DESTINO = "s3://SEU-BUCKET/cureted/dsac/dsac_telefonia_fixa/"  # TODO: bucket da camada cureted
+
+# Database (Glue/Athena) onde estão as tabelas de origem. No Athena o editor já
+# tem um database selecionado; no Spark/Glue Job o padrão é "default", por isso
+# é preciso informar. Deixe None para o script procurar sozinho.
+DATABASE_ORIGEM = None  # ex.: "cureted", "trusted", "raw_dsac"
+TABELAS_ORIGEM = ["dsac_net_fone", "dsac_claro_fone", "dsac_sumexec"]
 
 INDICADORES = ["Base de Conectados", "Instalação"]
 
@@ -47,6 +53,24 @@ LAYOUT = [
 ]
 
 
+def descobre_database_origem(spark: SparkSession, database: str = None) -> str:
+    """Valida o database informado ou procura o que contém as 3 tabelas de origem."""
+    if database:
+        faltando = [t for t in TABELAS_ORIGEM if not spark.catalog.tableExists(f"{database}.{t}")]
+        if faltando:
+            raise ValueError(f"Tabelas {faltando} não encontradas no database '{database}'.")
+        return database
+    for db in spark.catalog.listDatabases():
+        if all(spark.catalog.tableExists(f"{db.name}.{t}") for t in TABELAS_ORIGEM):
+            print(f"Tabelas de origem encontradas no database: {db.name}")
+            return db.name
+    raise ValueError(
+        f"Nenhum database visível contém {TABELAS_ORIGEM}. Verifique se o job usa o "
+        "Glue Data Catalog e se a role tem permissão nesses databases; ou informe "
+        "DATABASE_ORIGEM / o 5º parâmetro."
+    )
+
+
 def _filtra_ano(df: DataFrame, coluna: str, ano: str) -> DataFrame:
     # equivalente a: cast(coluna as varchar) like '2025%'
     return df.where(F.col(coluna).cast("string").startswith(ano))
@@ -65,10 +89,10 @@ def _fone(spark: SparkSession, tabela: str, ano: str) -> DataFrame:
     )
 
 
-def calcula_servicos(spark: SparkSession, ano: str) -> DataFrame:
+def calcula_servicos(spark: SparkSession, ano: str, db: str) -> DataFrame:
     """Reproduz a query SQL: retorna (servico_anatel, total) com os códigos NVTF."""
-    net = _fone(spark, "dsac_net_fone", ano)
-    claro = _fone(spark, "dsac_claro_fone", ano)
+    net = _fone(spark, f"{db}.dsac_net_fone", ano)
+    claro = _fone(spark, f"{db}.dsac_claro_fone", ano)
     ind, prod = F.col("indicador"), F.col("produto")
 
     # --BASE E INSTALAÇÕES NET FONE/CLARO FONE
@@ -96,7 +120,7 @@ def calcula_servicos(spark: SparkSession, ano: str) -> DataFrame:
 
     # --BASE E ATIVAÇÕES E1S EMPRESARIAL (arredonda por ano_mes/categoria, como na query)
     sumexec = (
-        _filtra_ano(spark.table("dsac_sumexec"), "ano_mes", ano)
+        _filtra_ano(spark.table(f"{db}.dsac_sumexec"), "ano_mes", ano)
         .where(F.col("categoria").like("%E1%"))
         .groupBy("ano_mes", "categoria")
         .agg(
@@ -116,9 +140,10 @@ def calcula_servicos(spark: SparkSession, ano: str) -> DataFrame:
     )
 
 
-def gera_dsac(spark: SparkSession, ano: str, dat_movimento: str) -> DataFrame:
+def gera_dsac(spark: SparkSession, ano: str, dat_movimento: str, database_origem: str = None) -> DataFrame:
     """Monta o DataFrame final no layout do arquivo da Anatel."""
-    servicos = calcula_servicos(spark, ano)
+    db = descobre_database_origem(spark, database_origem or DATABASE_ORIGEM)
+    servicos = calcula_servicos(spark, ano, db)
     layout = spark.createDataFrame(
         LAYOUT,
         "ordem int, DSC_SERVICO_ANATEL string, DSC_PRODUTO_ANATEL string, "
@@ -181,10 +206,11 @@ if __name__ == "__main__":
     ano = sys.argv[1] if len(sys.argv) > 1 else "2025"
     dat_movimento = sys.argv[2] if len(sys.argv) > 2 else "01/12/2026"
     s3_path = sys.argv[3] if len(sys.argv) > 3 else S3_DESTINO
-    saida_csv = sys.argv[4] if len(sys.argv) > 4 else None
+    saida_csv = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
+    database_origem = sys.argv[5] if len(sys.argv) > 5 else None
 
     spark = SparkSession.builder.appName("DSAC_Telefonia_Fixa").enableHiveSupport().getOrCreate()
-    df = gera_dsac(spark, ano, dat_movimento)
+    df = gera_dsac(spark, ano, dat_movimento, database_origem)
     df.show(truncate=False)
     salva_athena(spark, df, DATABASE_DESTINO, TABELA_DESTINO, s3_path)
     if saida_csv:
