@@ -5,20 +5,28 @@ Tabelas: dsac_net_fone, dsac_claro_fone e dsac_sumexec
 Versão PySpark da query SQL. Gera a saída no layout do arquivo da Anatel:
 DSC_SERVICO_ANATEL;DSC_PRODUTO_ANATEL;QTD_SERVICO;DSC_UNIDADE_DE_MEDIDA;DAT_MOVIMENTO;ANO_MOVIMENTO
 
-Grava o resultado na tabela cureted.dsac.dsac_telefonia_fixa (particionada por
-ANO_MOVIMENTO: reprocessar um ano substitui só aquele ano).
+Grava o resultado no Athena, camada cureted: arquivos Parquet no S3 + tabela
+no Glue Data Catalog (o catálogo que o Athena consulta), particionada por
+ano_movimento. Reprocessar um ano substitui só aquele ano.
+
+Requisito: o Spark precisa usar o Glue Data Catalog como metastore
+(Glue Job com --enable-glue-datacatalog, ou EMR com a opção
+"Use for Spark table metadata" / AWSGlueDataCatalogHiveClientFactory).
 
 Uso:
-    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [TABELA_DESTINO] [CAMINHO_CSV]
+    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [S3_PATH] [CAMINHO_CSV]
     ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026
-    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 cureted.dsac.dsac_telefonia_fixa /caminho/csv
+    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 s3://meu-bucket/cureted/dsac/dsac_telefonia_fixa/
 """
 import sys
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-TABELA_DESTINO = "cureted.dsac.dsac_telefonia_fixa"
+# Destino no Athena (Glue Data Catalog). Ajuste para o seu ambiente:
+DATABASE_DESTINO = "cureted"           # database da camada cureted no Athena
+TABELA_DESTINO = "dsac_telefonia_fixa"  # Athena só aceita minúsculas, números e _
+S3_DESTINO = "s3://SEU-BUCKET/cureted/dsac/dsac_telefonia_fixa/"  # TODO: bucket da camada cureted
 
 INDICADORES = ["Base de Conectados", "Instalação"]
 
@@ -142,24 +150,42 @@ def salva_csv(df: DataFrame, caminho: str) -> None:
     )
 
 
-def salva_tabela(spark: SparkSession, df: DataFrame, tabela: str) -> None:
-    """Cria a tabela na primeira execução; depois sobrescreve só a partição do ano."""
-    if spark.catalog.tableExists(tabela):
-        spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
-        df.write.insertInto(tabela, overwrite=True)  # ANO_MOVIMENTO é a última coluna
-    else:
-        df.write.mode("overwrite").partitionBy("ANO_MOVIMENTO").saveAsTable(tabela)
+def cria_tabela_athena(spark: SparkSession, database: str, tabela: str, s3_path: str) -> None:
+    """Cria a tabela externa Parquet no Glue Data Catalog (visível no Athena)."""
+    spark.sql(f"""
+        CREATE EXTERNAL TABLE IF NOT EXISTS {database}.{tabela} (
+            dsc_servico_anatel    string,
+            dsc_produto_anatel    string,
+            qtd_servico           bigint,
+            dsc_unidade_de_medida string,
+            dat_movimento         string
+        )
+        PARTITIONED BY (ano_movimento string)
+        STORED AS PARQUET
+        LOCATION '{s3_path}'
+        TBLPROPERTIES ('parquet.compression'='SNAPPY')
+    """)
+
+
+def salva_athena(spark: SparkSession, df: DataFrame, database: str, tabela: str, s3_path: str) -> None:
+    """Grava no S3 e registra a partição do ano no Glue; sobrescreve só esse ano."""
+    cria_tabela_athena(spark, database, tabela, s3_path)
+    spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+    spark.conf.set("hive.exec.dynamic.partition", "true")
+    spark.conf.set("hive.exec.dynamic.partition.mode", "nonstrict")
+    # insertInto usa a posição das colunas: ano_movimento (partição) é a última
+    df.toDF(*[c.lower() for c in df.columns]).write.insertInto(f"{database}.{tabela}", overwrite=True)
 
 
 if __name__ == "__main__":
     ano = sys.argv[1] if len(sys.argv) > 1 else "2025"
     dat_movimento = sys.argv[2] if len(sys.argv) > 2 else "01/12/2026"
-    tabela = sys.argv[3] if len(sys.argv) > 3 else TABELA_DESTINO
+    s3_path = sys.argv[3] if len(sys.argv) > 3 else S3_DESTINO
     saida_csv = sys.argv[4] if len(sys.argv) > 4 else None
 
     spark = SparkSession.builder.appName("DSAC_Telefonia_Fixa").enableHiveSupport().getOrCreate()
     df = gera_dsac(spark, ano, dat_movimento)
     df.show(truncate=False)
-    salva_tabela(spark, df, tabela)
+    salva_athena(spark, df, DATABASE_DESTINO, TABELA_DESTINO, s3_path)
     if saida_csv:
         salva_csv(df, saida_csv)
