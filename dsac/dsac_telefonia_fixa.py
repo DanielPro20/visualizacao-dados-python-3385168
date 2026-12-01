@@ -5,14 +5,20 @@ Tabelas: dsac_net_fone, dsac_claro_fone e dsac_sumexec
 Versão PySpark da query SQL. Gera a saída no layout do arquivo da Anatel:
 DSC_SERVICO_ANATEL;DSC_PRODUTO_ANATEL;QTD_SERVICO;DSC_UNIDADE_DE_MEDIDA;DAT_MOVIMENTO;ANO_MOVIMENTO
 
+Grava o resultado na tabela cureted.dsac.dsac_telefonia_fixa (particionada por
+ANO_MOVIMENTO: reprocessar um ano substitui só aquele ano).
+
 Uso:
-    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [CAMINHO_SAIDA]
-    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 /caminho/saida_dsac
+    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [TABELA_DESTINO] [CAMINHO_CSV]
+    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026
+    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 cureted.dsac.dsac_telefonia_fixa /caminho/csv
 """
 import sys
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+
+TABELA_DESTINO = "cureted.dsac.dsac_telefonia_fixa"
 
 INDICADORES = ["Base de Conectados", "Instalação"]
 
@@ -136,13 +142,24 @@ def salva_csv(df: DataFrame, caminho: str) -> None:
     )
 
 
+def salva_tabela(spark: SparkSession, df: DataFrame, tabela: str) -> None:
+    """Cria a tabela na primeira execução; depois sobrescreve só a partição do ano."""
+    if spark.catalog.tableExists(tabela):
+        spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+        df.write.insertInto(tabela, overwrite=True)  # ANO_MOVIMENTO é a última coluna
+    else:
+        df.write.mode("overwrite").partitionBy("ANO_MOVIMENTO").saveAsTable(tabela)
+
+
 if __name__ == "__main__":
     ano = sys.argv[1] if len(sys.argv) > 1 else "2025"
     dat_movimento = sys.argv[2] if len(sys.argv) > 2 else "01/12/2026"
-    saida = sys.argv[3] if len(sys.argv) > 3 else None
+    tabela = sys.argv[3] if len(sys.argv) > 3 else TABELA_DESTINO
+    saida_csv = sys.argv[4] if len(sys.argv) > 4 else None
 
     spark = SparkSession.builder.appName("DSAC_Telefonia_Fixa").enableHiveSupport().getOrCreate()
     df = gera_dsac(spark, ano, dat_movimento)
     df.show(truncate=False)
-    if saida:
-        salva_csv(df, saida)
+    salva_tabela(spark, df, tabela)
+    if saida_csv:
+        salva_csv(df, saida_csv)
