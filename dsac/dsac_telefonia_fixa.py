@@ -13,10 +13,12 @@ Requisito: o Spark precisa usar o Glue Data Catalog como metastore
 (Glue Job com --enable-glue-datacatalog, ou EMR com a opção
 "Use for Spark table metadata" / AWSGlueDataCatalogHiveClientFactory).
 
-Uso:
-    spark-submit dsac_telefonia_fixa.py [ANO] [DAT_MOVIMENTO] [S3_PATH] [CAMINHO_CSV] [DATABASE_ORIGEM]
-    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026
-    ex.: spark-submit dsac_telefonia_fixa.py 2025 01/12/2026 s3://meu-bucket/cureted/dsac/dsac_telefonia_fixa/
+Parâmetros (todos opcionais; no Glue Job vão em "Job parameters"):
+    --ANO              ano de referência              (padrão 2025)
+    --DAT_MOVIMENTO    data do movimento              (padrão 01/12/2026)
+    --DATABASE_ORIGEM  database das tabelas de origem (padrão: constante abaixo)
+    --S3_DESTINO       caminho S3 da tabela destino   (padrão: constante abaixo)
+    --CAMINHO_CSV      se informado, também gera o CSV
 """
 import sys
 
@@ -67,7 +69,7 @@ def descobre_database_origem(spark: SparkSession, database: str = None) -> str:
     raise ValueError(
         f"Nenhum database visível contém {TABELAS_ORIGEM}. Verifique se o job usa o "
         "Glue Data Catalog e se a role tem permissão nesses databases; ou informe "
-        "DATABASE_ORIGEM / o 5º parâmetro."
+        "DATABASE_ORIGEM / o parâmetro --DATABASE_ORIGEM."
     )
 
 
@@ -202,12 +204,22 @@ def salva_athena(spark: SparkSession, df: DataFrame, database: str, tabela: str,
     df.toDF(*[c.lower() for c in df.columns]).write.insertInto(f"{database}.{tabela}", overwrite=True)
 
 
+def le_parametros(argv: list) -> dict:
+    """Lê parâmetros --NOME valor; ignora os que o Glue adiciona (--JOB_NAME etc.)."""
+    params = {}
+    for i, arg in enumerate(argv):
+        if arg.startswith("--") and i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+            params[arg[2:]] = argv[i + 1]
+    return params
+
+
 if __name__ == "__main__":
-    ano = sys.argv[1] if len(sys.argv) > 1 else "2025"
-    dat_movimento = sys.argv[2] if len(sys.argv) > 2 else "01/12/2026"
-    s3_path = sys.argv[3] if len(sys.argv) > 3 else S3_DESTINO
-    saida_csv = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
-    database_origem = sys.argv[5] if len(sys.argv) > 5 else None
+    p = le_parametros(sys.argv[1:])
+    ano = p.get("ANO", "2025")
+    dat_movimento = p.get("DAT_MOVIMENTO", "01/12/2026")
+    database_origem = p.get("DATABASE_ORIGEM", DATABASE_ORIGEM)
+    s3_path = p.get("S3_DESTINO", S3_DESTINO)
+    saida_csv = p.get("CAMINHO_CSV")
 
     spark = SparkSession.builder.appName("DSAC_Telefonia_Fixa").enableHiveSupport().getOrCreate()
     df = gera_dsac(spark, ano, dat_movimento, database_origem)
