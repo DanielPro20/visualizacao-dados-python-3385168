@@ -32,8 +32,8 @@ S3_DESTINO = "s3://SEU-BUCKET/cureted/dsac/dsac_telefonia_fixa/"  # TODO: bucket
 
 # Database (Glue/Athena) onde estão as tabelas de origem. No Athena o editor já
 # tem um database selecionado; no Spark/Glue Job o padrão é "default", por isso
-# é preciso informar. Deixe None para o script procurar sozinho.
-DATABASE_ORIGEM = None  # ex.: "cureted", "trusted", "raw_dsac"
+# é preciso informar (None = o script procura sozinho).
+DATABASE_ORIGEM = "trusted_db"  # owner das tabelas de origem: trusted_db.<tabela>
 TABELAS_ORIGEM = ["dsac_net_fone", "dsac_claro_fone", "dsac_sumexec"]
 
 INDICADORES = ["Base de Conectados", "Instalação"]
