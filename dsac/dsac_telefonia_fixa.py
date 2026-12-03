@@ -22,6 +22,7 @@ Execução (Glue Job ou spark-submit):
 
 import argparse
 import sys
+from typing import Optional
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -200,7 +201,7 @@ def resultado_query(net_fone: DataFrame, claro_fone: DataFrame,
 
 
 def layout_dsac(spark: SparkSession, df_query: DataFrame, ano: str,
-                dat_movimento: str | None) -> DataFrame:
+                dat_movimento: Optional[str]) -> DataFrame:
     """Aplica o de/para e monta o layout do relatório (print)."""
     schema = T.StructType([
         T.StructField("servico_anatel", T.StringType()),
