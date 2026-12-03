@@ -16,7 +16,7 @@ Layout final (igual ao relatório entregue à ANATEL):
 
 Execução (Glue Job ou spark-submit):
     spark-submit dsac_telefonia_fixa.py --ano 2025
-    Parâmetros opcionais: --dat_movimento 2026-12-01 --database dsac
+    Parâmetros opcionais: --dat_movimento 2026-12-01 --database curated_db
                           --tabela dsac_telefonia_fixa --formato_origem parquet
 """
 
@@ -70,7 +70,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ano", default="2025", help="Ano de referência (ANO_MOVIMENTO)")
     parser.add_argument("--dat_movimento", default=None,
                         help="yyyy-MM-dd. Padrão: 1º dia do mês corrente")
-    parser.add_argument("--database", default="dsac", help="Database no Glue Data Catalog")
+    parser.add_argument("--database", default="curated_db", help="Database no Glue Data Catalog")
     parser.add_argument("--tabela", default="dsac_telefonia_fixa")
     parser.add_argument("--formato_origem", default="parquet")
     parser.add_argument("--bucket", default=BUCKET)
