@@ -8,7 +8,7 @@ Conversão para PySpark da query Oracle que lia as tabelas:
     INRG.IN_SUMEXEC_RESUMO@SOE     -> s3://niif-lakehouse-591667019086-sa-east-1-an/03_trusted/.../dsac/sumexec/
 
 Saída (parquet + tabela no Glue Data Catalog):
-    s3://niif-lakehouse-591667019086-sa-east-1-an/04_curated/dir_projetos_financeiros_fluxo_caixa/dsac/<tabela>/
+    s3://niif-lakehouse-591667019086-sa-east-1-an/04_curated/dir_projetos_financeiros_fluxo_caixa/dsac/
 
 Layout final (igual ao relatório entregue à ANATEL):
     DSC_SERVICO_ANATEL | DSC_PRODUTO_ANATEL | QTD_SERVICO |
@@ -246,21 +246,38 @@ def layout_dsac(spark: SparkSession, df_query: DataFrame, ano: str,
 # --------------------------------------------------------------------------- #
 def gravar(spark: SparkSession, df: DataFrame, database: str, tabela: str,
            path: str) -> None:
+    """Grava parquet direto em `path` (particionado por ANO_MOVIMENTO) e
+    registra/atualiza a tabela no Glue Data Catalog apontando para esse local.
+
+    Overwrite dinâmico: só a partição do ano processado (ANO_MOVIMENTO=2025/)
+    é substituída; nada mais dentro de `path` é apagado.
+    """
     nome = f"{database}.{tabela}"
 
     spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
-    spark.sql(f"CREATE DATABASE IF NOT EXISTS {database}")
+    (df.coalesce(1).write
+       .mode("overwrite")
+       .partitionBy("ANO_MOVIMENTO")
+       .parquet(path))
 
-    if spark.catalog.tableExists(nome):
-        # Reprocessa apenas a partição do ano, preservando os demais anos
-        df.select(spark.table(nome).columns).write.mode("overwrite").insertInto(nome)
-    else:
-        (df.coalesce(1).write
-           .mode("overwrite")
-           .format("parquet")
-           .partitionBy("ANO_MOVIMENTO")
-           .option("path", path)
-           .saveAsTable(nome))
+    spark.sql(f"CREATE DATABASE IF NOT EXISTS {database}")
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {nome} (
+            DSC_SERVICO_ANATEL    STRING,
+            DSC_PRODUTO_ANATEL    STRING,
+            QTD_SERVICO           BIGINT,
+            DSC_UNIDADE_DE_MEDIDA STRING,
+            DAT_MOVIMENTO         DATE,
+            ANO_MOVIMENTO         INT
+        )
+        USING PARQUET
+        PARTITIONED BY (ANO_MOVIMENTO)
+        LOCATION '{path}'
+    """)
+    # Registra no catálogo as partições novas (ex.: ANO_MOVIMENTO=2025)
+    spark.sql(f"MSCK REPAIR TABLE {nome}")
+    spark.catalog.refreshTable(nome)
+    print(f"Tabela {nome} gravada em {path}")
 
 
 def main() -> None:
@@ -280,7 +297,7 @@ def main() -> None:
     df_final = layout_dsac(spark, df_query, args.ano, args.dat_movimento)
 
     df_final.show(truncate=False)
-    path_saida = s3(args.bucket, args.pasta_curated, args.tabela) + "/"
+    path_saida = s3(args.bucket, args.pasta_curated) + "/"
     gravar(spark, df_final, args.database, args.tabela, path_saida)
 
 
