@@ -3,12 +3,12 @@
 Dados de Assinatura, Habilitação e Troncos da Telefonia Fixa - DSAC
 
 Conversão para PySpark da query Oracle que lia as tabelas:
-    INN.FS_NET_FONE_MES            -> s3://.../an03_trusted/.../dsac/net_fone/
-    INN.FS_CLARO_FONE_MES          -> s3://.../an03_trusted/.../dsac/claro_fone/
-    INRG.IN_SUMEXEC_RESUMO@SOE     -> s3://.../an03_trusted/.../dsac/sumexec/
+    INN.FS_NET_FONE_MES            -> s3://niif-lakehouse-591667019086-sa-east-1-an/03_trusted/.../dsac/net_fone/
+    INN.FS_CLARO_FONE_MES          -> s3://niif-lakehouse-591667019086-sa-east-1-an/03_trusted/.../dsac/claro_fone/
+    INRG.IN_SUMEXEC_RESUMO@SOE     -> s3://niif-lakehouse-591667019086-sa-east-1-an/03_trusted/.../dsac/sumexec/
 
 Saída (parquet + tabela no Glue Data Catalog):
-    s3://.../an04_curated/dir_projetos_financeiros_fluxo_caixa/dsac/<tabela>/
+    s3://niif-lakehouse-591667019086-sa-east-1-an/04_curated/dir_projetos_financeiros_fluxo_caixa/dsac/<tabela>/
 
 Layout final (igual ao relatório entregue à ANATEL):
     DSC_SERVICO_ANATEL | DSC_PRODUTO_ANATEL | QTD_SERVICO |
@@ -31,16 +31,19 @@ from pyspark.sql import types as T
 # --------------------------------------------------------------------------- #
 # Caminhos
 # --------------------------------------------------------------------------- #
-# Nomes de bucket S3 não aceitam "_": o nome correto usa hífen (an03-trusted).
-# Podem ser sobrescritos pelos parâmetros --bucket_trusted / --bucket_curated.
-BUCKET_TRUSTED = "niif-lakehouse-591667019086-sa-east-1-an03-trusted"
-BUCKET_CURATED = "niif-lakehouse-591667019086-sa-east-1-an04-curated"
+# Bucket único; trusted e curated são pastas dentro dele:
+#   s3://niif-lakehouse-591667019086-sa-east-1-an/03_trusted/dir_projetos_financeiros_fluxo_caixa/dsac/
+#   s3://niif-lakehouse-591667019086-sa-east-1-an/04_curated/dir_projetos_financeiros_fluxo_caixa/dsac/
+# Podem ser sobrescritos por --bucket / --pasta_trusted / --pasta_curated.
+BUCKET = "niif-lakehouse-591667019086-sa-east-1-an"
+PASTA_TRUSTED = "03_trusted"
+PASTA_CURATED = "04_curated"
 PREFIXO = "dir_projetos_financeiros_fluxo_caixa/dsac"
 
 
-def s3(bucket: str, *partes: str) -> str:
+def s3(bucket: str, pasta: str, *partes: str) -> str:
     bucket = bucket.replace("s3://", "").strip("/")
-    return "s3://" + "/".join([bucket, PREFIXO, *partes])
+    return "s3://" + "/".join([bucket, pasta.strip("/"), PREFIXO, *partes])
 
 # --------------------------------------------------------------------------- #
 # De/para: código da query (NVTF) -> linha do relatório DSAC (VNTF)
@@ -70,8 +73,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--database", default="dsac", help="Database no Glue Data Catalog")
     parser.add_argument("--tabela", default="dsac_telefonia_fixa")
     parser.add_argument("--formato_origem", default="parquet")
-    parser.add_argument("--bucket_trusted", default=BUCKET_TRUSTED)
-    parser.add_argument("--bucket_curated", default=BUCKET_CURATED)
+    parser.add_argument("--bucket", default=BUCKET)
+    parser.add_argument("--pasta_trusted", default=PASTA_TRUSTED)
+    parser.add_argument("--pasta_curated", default=PASTA_CURATED)
     # parse_known_args: ignora os argumentos que o AWS Glue injeta (--JOB_NAME etc.)
     args, _ = parser.parse_known_args(sys.argv[1:])
     return args
@@ -241,8 +245,7 @@ def layout_dsac(spark: SparkSession, df_query: DataFrame, ano: str,
 # Gravação: parquet no curated + tabela no Glue Data Catalog
 # --------------------------------------------------------------------------- #
 def gravar(spark: SparkSession, df: DataFrame, database: str, tabela: str,
-           bucket_curated: str) -> None:
-    path = s3(bucket_curated, tabela) + "/"
+           path: str) -> None:
     nome = f"{database}.{tabela}"
 
     spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
@@ -268,15 +271,17 @@ def main() -> None:
              .enableHiveSupport()  # Glue Data Catalog como metastore
              .getOrCreate())
 
-    net_fone = ler(spark, s3(args.bucket_trusted, "net_fone"), args.formato_origem)
-    claro_fone = ler(spark, s3(args.bucket_trusted, "claro_fone"), args.formato_origem)
-    sumexec = ler(spark, s3(args.bucket_trusted, "sumexec"), args.formato_origem)
+    print("Lendo de:", s3(args.bucket, args.pasta_trusted))
+    net_fone = ler(spark, s3(args.bucket, args.pasta_trusted, "net_fone"), args.formato_origem)
+    claro_fone = ler(spark, s3(args.bucket, args.pasta_trusted, "claro_fone"), args.formato_origem)
+    sumexec = ler(spark, s3(args.bucket, args.pasta_trusted, "sumexec"), args.formato_origem)
 
     df_query = resultado_query(net_fone, claro_fone, sumexec, args.ano)
     df_final = layout_dsac(spark, df_query, args.ano, args.dat_movimento)
 
     df_final.show(truncate=False)
-    gravar(spark, df_final, args.database, args.tabela, args.bucket_curated)
+    path_saida = s3(args.bucket, args.pasta_curated, args.tabela) + "/"
+    gravar(spark, df_final, args.database, args.tabela, path_saida)
 
 
 if __name__ == "__main__":
